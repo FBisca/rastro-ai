@@ -111,11 +111,17 @@ fn party(label: Option<String>, entity: Option<String>, identifier: Option<Strin
 )]
 pub(crate) fn load(view: &View, meeting: &str, scopes: &[Scope]) -> Result<Option<StoredMeeting>> {
     let c = view.0;
-    let Some((scope, captured_at)) = c
+    let Some((scope, captured_at, read_digest)) = c
         .query_row(
-            "SELECT scope, captured_at FROM conversation WHERE id = ?1",
+            "SELECT scope, captured_at, read_digest FROM conversation WHERE id = ?1",
             [meeting],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
@@ -216,6 +222,7 @@ pub(crate) fn load(view: &View, meeting: &str, scopes: &[Scope]) -> Result<Optio
             [meeting],
             |r| r.get(0),
         )?,
+        read_digest,
     }))
 }
 
@@ -424,6 +431,12 @@ pub(crate) fn record(connection: &mut Connection, run: &RunRecord) -> Result<i64
     )?;
     let run_id = transaction.last_insert_rowid();
     if run.state == RunState::Succeeded {
+        // Only a successful run that read messages replaces the digest: a failed one read
+        // nothing for good, and a replay reads none.
+        transaction.execute(
+            "UPDATE conversation SET read_digest = coalesce(?2, read_digest) WHERE id = ?1",
+            params![id, run.read_digest],
+        )?;
         // The new good run replaces the earlier ones' results.
         for table in [
             "conversation_hypothesis",

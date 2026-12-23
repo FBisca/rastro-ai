@@ -55,6 +55,10 @@ while IFS= read -r line; do
       ;;
     *'"method":"judgment.request"'*)
       printf '%s\n' "$line" > "$RASTRO_HOME/request.json"
+      if [ -f "$RASTRO_HOME/midrun.sh" ]; then
+        mv "$RASTRO_HOME/midrun.sh" "$RASTRO_HOME/midrun.ran"
+        sh "$RASTRO_HOME/midrun.ran" > "$RASTRO_HOME/midrun.log" 2>&1
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":' "$id"
       cat "$RASTRO_HOME/response.json"
       printf '}\n'
@@ -621,6 +625,292 @@ fn a_thread_whose_first_run_failed_is_extracted_again() {
     assert_eq!(sources[0]["hypotheses"].as_array().unwrap().len(), 2);
 }
 
+/// What a resync reads: the fixture's thread as it was, then what is new or changed at the source.
+fn resync_script(changes: Vec<Value>) -> Vec<Value> {
+    let mut steps = sync_script(changes);
+    steps.insert(1, json!({"do": "fixture", "name": "chat_thread"}));
+    steps
+}
+
+/// The chat source named for the thread starting at `ts`.
+fn chat_source<'a>(list: &'a Value, ts: &str) -> &'a Value {
+    let name = format!("eng/{ts}");
+    list["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["name"] == json!(name))
+        .unwrap_or_else(|| panic!("no source {name}: {list}"))
+}
+
+/// An env whose opted-in source has synced and extracted the fixture's thread once.
+fn extracted_once() -> Env {
+    let env = Env::new();
+    env.ok(&[
+        "source",
+        "add",
+        "eng",
+        "--connector",
+        "test",
+        "--scope",
+        "work",
+        "--extract-commitments",
+    ]);
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(env.launches(), 1, "the thread was never extracted");
+    env
+}
+
+/// S6: a reply makes the tick extract its thread again, and the new run's hypotheses replace the
+/// old ones. Only that thread is sent: the other one, unchanged, keeps its run.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_thread_that_gains_a_reply_is_extracted_again_and_its_hypotheses_replaced() {
+    let env = extracted_once();
+    let other = "1700000100.000100";
+    let mut evidence = start_message("C0ENGCHAN", other, "U0ANA", "<@U0OWNER> lunch?");
+    evidence.extend(reply_message(
+        "C0ENGCHAN",
+        "1700000101.000200",
+        other,
+        "U0OWNER",
+        "sure",
+    ));
+    env.script(&resync_script(evidence.clone()));
+    env.set_response(json!({"candidates": []}));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(env.launches(), 2, "only the new thread is sent");
+    let other_run = chat_source(&env.ok(&["commitments"]), other)["extraction"]["run"].clone();
+
+    evidence.extend(reply_message(
+        "C0ENGCHAN",
+        "1700000002.000300",
+        THREAD_TS,
+        "U0ANA",
+        "thanks, can you review my PR?",
+    ));
+    env.script(&resync_script(evidence));
+    env.set_response(json!({"candidates": [
+        {"turn": 3, "kind": "ask", "responsible": ANA, "recipient": OWNER,
+         "promise": "review Ana's PR", "stated_date": null, "quote": "can you review my PR?"}
+    ]}));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(
+        env.launches(),
+        3,
+        "the thread that gained a reply was not extracted again"
+    );
+    let request = env.request();
+    assert_eq!(request["turns"].as_array().unwrap().len(), 3, "{request}");
+    let list = env.ok(&["commitments"]);
+    let source = chat_source(&list, THREAD_TS);
+    let hypotheses = source["hypotheses"].as_array().unwrap();
+    assert_eq!(hypotheses.len(), 1, "{source}");
+    assert_eq!(
+        hypotheses[0]["promise"],
+        json!("review Ana's PR"),
+        "{source}"
+    );
+    assert_eq!(source["coverage"]["turns_read"], json!(3), "{source}");
+    assert_eq!(source["stale"], json!(false), "{source}");
+    assert_eq!(
+        chat_source(&list, other)["extraction"]["run"],
+        other_run,
+        "{list}"
+    );
+}
+
+/// S7: a resync that changes no message sends nothing, on this tick or the next. An author's new
+/// display name is a change to a record beside the messages, not to a message.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_tick_after_a_resync_that_changed_no_message_sends_nothing() {
+    let env = extracted_once();
+    env.script(&resync_script(vec![submit(
+        "user",
+        "slack:user/U0ANA",
+        "/profile/display_name",
+        "Ana D.",
+        "structured",
+    )]));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    env.tick();
+    assert_eq!(env.launches(), 1, "an unchanged thread was sent again");
+    // The same content under new rows: a reply edited and put back between two ticks.
+    env.script(&resync_script(vec![submit(
+        "message",
+        "slack:message/C0ENGCHAN/1700000001.000200",
+        "/text",
+        "I'll send it Monday.",
+        "untrusted content",
+    )]));
+    env.ok(&["sync", "eng"]);
+    env.script(&resync_script(Vec::new()));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(env.launches(), 1, "the same messages were sent again");
+    // A replay records a run that read no message: it must not make the thread look changed.
+    env.ok(&["meeting", "replay", &format!("eng/{THREAD_TS}")]);
+    env.tick();
+    assert_eq!(env.launches(), 1, "a replayed thread was sent again");
+}
+
+/// S8: a reply whose text changes is a changed message, so its thread is extracted again.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_thread_whose_reply_is_edited_is_extracted_again() {
+    let env = extracted_once();
+    env.script(&resync_script(vec![submit(
+        "message",
+        "slack:message/C0ENGCHAN/1700000001.000200",
+        "/text",
+        "I'll send it Monday.",
+        "untrusted content",
+    )]));
+    env.set_response(json!({"candidates": [
+        {"turn": 2, "kind": "promise", "responsible": OWNER, "recipient": null,
+         "promise": "send the RBAC doc", "stated_date": "Monday",
+         "quote": "I'll send it Monday."}
+    ]}));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(
+        env.launches(),
+        2,
+        "the thread whose reply was edited was not extracted again"
+    );
+    assert_eq!(
+        env.request()["turns"][1]["text"],
+        json!("I'll send it Monday.")
+    );
+}
+
+/// A re-extraction that fails leaves the last successful hypotheses in place and is tried again on
+/// every tick until one succeeds, which replaces them.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_failed_re_extraction_keeps_the_last_results_and_is_tried_again() {
+    let env = extracted_once();
+    env.script(&resync_script(vec![submit(
+        "message",
+        "slack:message/C0ENGCHAN/1700000001.000200",
+        "/text",
+        "I'll send it Monday.",
+        "untrusted content",
+    )]));
+    let promise = |quote: &str| {
+        json!({"candidates": [
+            {"turn": 2, "kind": "promise", "responsible": OWNER, "recipient": null,
+             "promise": "send the RBAC doc", "stated_date": null, "quote": quote}
+        ]})
+    };
+    env.set_response(promise("words no turn holds"));
+    env.ok(&["sync", "eng"]);
+    for launches in [2, 3] {
+        env.tick();
+        assert_eq!(env.launches(), launches, "the failed run was not tried");
+        let list = env.ok(&["commitments"]);
+        let source = chat_source(&list, THREAD_TS);
+        assert_eq!(source["extraction"]["state"], json!("failed"), "{source}");
+        assert_eq!(source["stale"], json!(true), "{source}");
+        assert_eq!(
+            source["hypotheses"].as_array().unwrap().len(),
+            2,
+            "the last successful results were lost: {source}"
+        );
+    }
+    env.set_response(promise("I'll send it Monday."));
+    env.tick();
+    env.tick();
+    assert_eq!(env.launches(), 4, "a success ends the retries");
+    let list = env.ok(&["commitments"]);
+    let source = chat_source(&list, THREAD_TS);
+    assert_eq!(source["stale"], json!(false), "{source}");
+    let hypotheses = source["hypotheses"].as_array().unwrap();
+    assert_eq!(hypotheses.len(), 1, "{source}");
+    assert_eq!(
+        hypotheses[0]["quote"]["text"],
+        json!("I'll send it Monday.")
+    );
+}
+
+/// What a run is recorded to have read is what it was given: a reply edited while the adapter is
+/// still answering is a change the next tick sees.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_change_that_lands_during_a_run_is_extracted_on_the_next_tick() {
+    let env = Env::new();
+    env.ok(&[
+        "source",
+        "add",
+        "eng",
+        "--connector",
+        "test",
+        "--scope",
+        "work",
+        "--extract-commitments",
+    ]);
+    env.ok(&["sync", "eng"]);
+    env.script(&resync_script(vec![submit(
+        "message",
+        "slack:message/C0ENGCHAN/1700000001.000200",
+        "/text",
+        "I'll send it Monday.",
+        "untrusted content",
+    )]));
+    let quoted = |path: PathBuf| format!("'{}'", path.display());
+    fs::write(
+        env.path("midrun.sh"),
+        format!(
+            "RASTRO_PLUGIN_PATH={} RASTRO_TEST_SCRIPT={} {} sync eng\n",
+            quoted(env.path("dev-plugins")),
+            quoted(env.path("script.jsonl")),
+            quoted(support::rastro().into()),
+        ),
+    )
+    .unwrap();
+    env.set_response(json!({"candidates": []}));
+    env.tick();
+    assert_eq!(
+        env.request()["turns"][1]["text"],
+        json!("I'll send it Friday."),
+        "the first run read the text from before the edit"
+    );
+    env.tick();
+    assert_eq!(
+        env.launches(),
+        2,
+        "the edit that landed during the run was lost: {}",
+        fs::read_to_string(env.path("midrun.log")).unwrap()
+    );
+    assert_eq!(
+        env.request()["turns"][1]["text"],
+        json!("I'll send it Monday.")
+    );
+}
+
+/// A thread extracted before what a run read was recorded has nothing to compare with: it is read
+/// once more, and then left alone like any other.
+// spec: A changed thread is extracted again after its source syncs
+#[test]
+fn a_thread_extracted_before_change_detection_is_read_only_once_more() {
+    let env = extracted_once();
+    // The row as the migration leaves it.
+    let database = rusqlite::Connection::open(env.path("data/rastro.sqlite3")).unwrap();
+    database
+        .execute("UPDATE conversation SET read_digest = NULL", [])
+        .unwrap();
+    env.tick();
+    assert_eq!(env.launches(), 2, "the thread was not read once more");
+    env.tick();
+    env.tick();
+    assert_eq!(env.launches(), 2, "the thread is read on every tick");
+}
+
 /// S14: a candidate whose party is a bot turn is excluded and counted. The bot promises the owner
 /// something, so the candidate names the owner on one side and is otherwise supported; the core
 /// leaves it out because its responsible party is the bot's account, and counts the exclusion.
@@ -702,7 +992,7 @@ fn a_thread_the_owner_is_not_in_is_skipped_and_counted() {
         "U0BOB",
         "I'll send it Friday.",
     ));
-    env.script(&sync_script(evidence));
+    env.script(&sync_script(evidence.clone()));
     env.ok(&[
         "source",
         "add",
@@ -739,6 +1029,33 @@ fn a_thread_the_owner_is_not_in_is_skipped_and_counted() {
         "{source}"
     );
     assert_eq!(source["hypotheses"], json!([]), "{source}");
+    // The same messages synced again leave the skip alone; a reply that brings the owner in does
+    // not.
+    let run = source["extraction"]["run"].clone();
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(
+        env.ok(&["commitments"])["sources"][0]["extraction"]["run"],
+        run,
+        "an unchanged skipped thread was read again"
+    );
+    evidence.extend(author("U0OWNER", "Felippe Bisca", false));
+    evidence.extend(reply_message(
+        "C0ENGCHAN",
+        "1700000002.000300",
+        THREAD_TS,
+        "U0BOB",
+        "<@U0OWNER> can you check?",
+    ));
+    env.script(&sync_script(evidence));
+    env.set_response(json!({"candidates": []}));
+    env.ok(&["sync", "eng"]);
+    env.tick();
+    assert_eq!(
+        env.launches(),
+        1,
+        "the skipped thread was not checked again after a reply"
+    );
 }
 
 /// S16: a thread whose turns exceed the transcript cap is skipped without a failed run and counted

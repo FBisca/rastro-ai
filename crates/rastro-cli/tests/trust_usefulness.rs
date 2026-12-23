@@ -171,6 +171,7 @@ impl Env {
                     verdict: json!({"gate": "ok"}).to_string(),
                 })
                 .collect(),
+            read_digest: None,
         };
         self.db().record_meeting_run(&record).unwrap();
         proposed_ids(meeting, "work", &hypotheses)
