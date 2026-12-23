@@ -49,7 +49,7 @@ Status: `todo` · `planning` · `doing` · `done`
 |---|---|---|---|---|---|
 | 17 | **Native Slack** | Register an approved Slack channel with a read-only token from your own Slack app, and sync its messages and thread replies as cited evidence with honest coverage. Shared, direct and hidden conversations are never read, and the token is never stored | 4b | plugins §50 | doing (`plans/2026-11-21-native-slack/plan.yaml`, spec `specs/evidence.md`) |
 | 18 | **Slack identity** | See who a synced channel's people are: the token owner is your Person, each author is a Slack account with its names, and bots never link to anyone | 17 | knowledge §4; plugins §50 | planning (`plans/2026-11-21-slack-identity/plan.yaml`, spec `specs/identity.md`) |
-| 19 | **Chat commitments** | See commitment hypotheses from the chat threads you opted in, next to meeting ones in the same commitments list, with speakers identified by account and threads re-read when they change. A conversation is a contract: source plugins make its turns | 5, 18 | plugins §40, §52 | planning: re-plan before T1 (`plans/2026-11-21-chat-commitments/owner-note-2026-11-21.md`) |
+| 19 | **Chat commitments** | See commitment hypotheses from the chat threads you opted in, next to meeting ones in the same commitments list, with speakers identified by account and threads re-read when they change. A conversation is a contract: source plugins make its turns | 5, 18 | plugins §40, §52 | doing (built, spec `specs/commitments.md`; switch day still to come) |
 
 ## M5: Connected knowledge
 **Client use: follow one problem across sources.** An email, a Linear issue, a pull request and a chat thread about the same problem show as one topic, and every link cites its evidence.
