@@ -113,7 +113,7 @@ flowchart LR
   class s5,s6,s7 done
   class s8a,s8b done
   class s9 planning
-  class s17 doing
-  class s18,s19 planning
+  class s17,s19 doing
+  class s18 planning
   class s9b,s10,s11,s12,s13,s14,s15,s16,s20,s21,s22,s23,s24 todo
 ```
