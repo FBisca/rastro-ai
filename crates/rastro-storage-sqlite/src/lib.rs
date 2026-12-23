@@ -36,7 +36,7 @@ const INTENT_END: &str = "202611081000_intent_justification_end";
 /// A migration that starts with this line rebuilds a table other tables name, so the open runs
 /// it with foreign keys off and checks them before it commits.
 const FOREIGN_KEYS_OFF: &str = "-- foreign_keys = off";
-const MIGRATIONS: [(&str, &str); 30] = [
+const MIGRATIONS: [(&str, &str); 31] = [
     (
         "202611041200_initial",
         include_str!("../migrations/202611041200_initial.sql"),
@@ -156,6 +156,10 @@ const MIGRATIONS: [(&str, &str); 30] = [
     (
         "202611221000_conversation_store",
         include_str!("../migrations/202611221000_conversation_store.sql"),
+    ),
+    (
+        "202612231000_conversation_read_through",
+        include_str!("../migrations/202612231000_conversation_read_through.sql"),
     ),
 ];
 

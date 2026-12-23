@@ -7,9 +7,10 @@
 //! conversation. The core asks the source's bound extractor for the thread's turns over
 //! `conversation.turns`, sends them through the bundled template to the configured agent tool
 //! adapter, and records the run as a conversation of kind `chat`, named by the channel source
-//! and the thread's start ts. A thread whose latest run succeeded is left alone; one whose
-//! latest run failed is extracted again, and a failed run is recorded with its cause, so the
-//! list names the gap and the last good results stay.
+//! and the thread's start ts. A thread is extracted again when its messages changed since its
+//! last successful run — a new reply, an edited text — and when its latest run failed; a
+//! successful run replaces the thread's hypotheses. A failed run is recorded with its cause, so
+//! the list names the gap and the last good results stay.
 //!
 //! The owner is the account their Person holds: the judgment names that account as the owner
 //! speaker, and a party it names maps to the owner's identity. Every other speaker stays the
@@ -126,6 +127,13 @@ fn threads(evidence: &[(i64, Evidence)]) -> Vec<Thread> {
     }
     found.sort_by_key(|thread| thread.at);
     found
+}
+
+/// The id of the newest observation among the thread's messages. Evidence is insert-only and its
+/// ids only grow, so a new reply or a changed field of a message raises it, and a resync that
+/// finds every message as it was does not: unchanged content is never stored twice.
+fn newest_message_evidence(thread: &Thread) -> Option<i64> {
+    thread.messages.iter().map(|(id, _)| *id).max()
 }
 
 /// The candidate shape the bundled template declares, as the core's mapping reads it.
@@ -383,10 +391,11 @@ fn record_of(
 }
 
 impl<S: Storage> Rastro<S> {
-    /// Extracts the opted-in source's new threads: each thread whose latest run has not
-    /// succeeded is asked of the bound extractor, judged through the bundled template, and
-    /// recorded as a `chat` conversation named `<source>/<thread ts>`. A thread whose latest
-    /// run succeeded is left alone; one whose latest run failed is extracted again, and a
+    /// Extracts the opted-in source's new and changed threads: each is asked of the bound
+    /// extractor, judged through the bundled template, and recorded as a `chat` conversation
+    /// named `<source>/<thread ts>`. A thread whose latest run succeeded and whose messages are
+    /// as that run read them is left alone. A changed one is extracted again, and a successful
+    /// run replaces its hypotheses; one whose latest run failed is extracted again too, and a
     /// failed run keeps its cause, so the list names the gap and the last good results stay.
     /// Returns the threads this pass recorded, in extraction order. `Err` is a storage failure
     /// that stopped the pass; a single thread's failure never stops the next.
@@ -408,9 +417,13 @@ impl<S: Storage> Rastro<S> {
         for thread in threads(&evidence) {
             let id = format!("{}/{}", source.name, thread.ts);
             let recorded = self.storage.snapshot(|view| view.meeting(&id, &[]))?;
-            // A thread whose latest run succeeded is left alone; one whose latest run failed
-            // is extracted again, so a failed first run never buries it.
-            if recorded.is_some_and(|stored| stored.latest.state == RunState::Succeeded) {
+            // Left alone only when the latest run succeeded and no message is newer than what
+            // it read: a failed run never buries its thread. A thread recorded without a
+            // read-through mark sorts below any evidence, so it is read once more.
+            if recorded.is_some_and(|stored| {
+                stored.latest.state == RunState::Succeeded
+                    && stored.read_through >= newest_message_evidence(&thread)
+            }) {
                 continue;
             }
             self.extract_thread(source, &extractor, &id, &thread, &records)?;
@@ -629,6 +642,7 @@ impl<S: Storage> Rastro<S> {
             recorded: None,
             transcript: TranscriptKeep::Untouched,
             turns: history,
+            read_through: newest_message_evidence(thread),
         };
         match outcome {
             Ok(Outcome::Judged(validated, recorded)) => {

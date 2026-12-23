@@ -51,7 +51,7 @@ fn stored_evidence_rejects_updates_and_deletes() {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
     }
 }
 
@@ -94,7 +94,7 @@ fn migrations_apply_once_in_timestamp_order_and_unknown_ones_are_refused() {
         .unwrap();
     connection.pragma_update(None, "user_version", 1).unwrap();
     SqliteStorage::open(&legacy).unwrap();
-    assert_eq!(names(&connection).len(), 30);
+    assert_eq!(names(&connection).len(), 31);
 }
 
 /// spec: Every migration applies once in timestamp order
@@ -1269,7 +1269,7 @@ Alice: Bob, can you share the roadmap?\n",
     let to = Connection::open(&target).unwrap();
     to.execute_batch("PRAGMA foreign_keys = ON").unwrap();
     // Parents first, so every copied row names a row that is already there. The kind column is
-    // the move's own; the pre-move schema has none.
+    // the move's own and the read-through mark is later still; the pre-move schema has neither.
     for (new, old) in [
         ("conversation", "meeting"),
         ("conversation_run", "meeting_run"),
@@ -1293,7 +1293,7 @@ Alice: Bob, can you share the roadmap?\n",
             let mut values: Vec<rusqlite::types::Value> = Vec::new();
             for (index, column) in columns.iter().enumerate() {
                 match column.as_str() {
-                    "kind" => continue,
+                    "kind" | "read_through" => continue,
                     "conversation_id" => names.push("meeting_id"),
                     name => names.push(name),
                 }

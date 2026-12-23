@@ -1,7 +1,7 @@
 //! `tick`: the one entry point a schedule calls. It finishes every accepted Action run that never
 //! completed and every pending Act whose grace has ended, syncs every source whose last complete
 //! check is older than its freshness rule, extracts the chat threads of every opted-in source
-//! that are new or whose latest run failed, and runs at most once at a time.
+//! that are new, changed or whose latest run failed, and runs at most once at a time.
 use crate::{
     CompleteCheck, Locations, Rastro, Source, Storage, coverage, files, host,
     runs::{Silent, StoredTwins},
@@ -53,9 +53,9 @@ impl<S: Storage + StoredTwins> Rastro<S> {
     /// pending Act only once its grace has ended — then syncs each source past its freshness rule,
     /// one after another, and skips the fresh ones. A run or a source that fails is recorded in the
     /// report and the next one still goes. After the syncs, every source added with
-    /// `--extract-commitments` has its new threads — and any whose latest run failed — extracted
-    /// and judged, fresh or just synced; a thread's failed run is recorded and named in the
-    /// commitments list, and never fails the tick.
+    /// `--extract-commitments` has its new threads, those whose messages changed since their last
+    /// extraction and those whose latest run failed extracted and judged, fresh or just synced; a
+    /// thread's failed run is recorded and named in the commitments list, and never fails the tick.
     ///
     /// Returns [`Tick::AlreadyRunning`] without recording anything when another tick holds
     /// the tick lock. Fails only when the lock or the source list cannot be read.
@@ -96,8 +96,8 @@ impl<S: Storage + StoredTwins> Rastro<S> {
                     .push((source.name.clone(), format!("{error:#}"))),
             }
         }
-        // The opted-in sources' new threads, after the syncs: a manual sync may have stored
-        // them just now, so a fresh source is extracted too. A pass-level failure is a
+        // The opted-in sources' new and changed threads, after the syncs: a manual sync may have
+        // stored them just now, so a fresh source is extracted too. A pass-level failure is a
         // diagnostic; each thread's own failure is recorded as its run.
         for source in &sources {
             if !source.extract_commitments {
