@@ -1269,7 +1269,7 @@ Alice: Bob, can you share the roadmap?\n",
     let to = Connection::open(&target).unwrap();
     to.execute_batch("PRAGMA foreign_keys = ON").unwrap();
     // Parents first, so every copied row names a row that is already there. The kind column is
-    // the move's own and the read-through mark is later still; the pre-move schema has neither.
+    // the move's own and the read digest is later still; the pre-move schema has neither.
     for (new, old) in [
         ("conversation", "meeting"),
         ("conversation_run", "meeting_run"),
@@ -1293,7 +1293,7 @@ Alice: Bob, can you share the roadmap?\n",
             let mut values: Vec<rusqlite::types::Value> = Vec::new();
             for (index, column) in columns.iter().enumerate() {
                 match column.as_str() {
-                    "kind" | "read_through" => continue,
+                    "kind" | "read_digest" => continue,
                     "conversation_id" => names.push("meeting_id"),
                     name => names.push(name),
                 }

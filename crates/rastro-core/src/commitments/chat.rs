@@ -29,6 +29,7 @@ use rastro_plugin_sdk::{
     CandidateKind, ConversationSpeaker, ConversationTurn, ConversationTurnKind, JudgmentTurn,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One thread of a chat source: its start message's ts, and the latest evidence of its
@@ -129,11 +130,26 @@ fn threads(evidence: &[(i64, Evidence)]) -> Vec<Thread> {
     found
 }
 
-/// The id of the newest observation among the thread's messages. Evidence is insert-only and its
-/// ids only grow, so a new reply or a changed field of a message raises it, and a resync that
-/// finds every message as it was does not: unchanged content is never stored twice.
-fn newest_message_evidence(thread: &Thread) -> Option<i64> {
-    thread.messages.iter().map(|(id, _)| *id).max()
+/// A digest of the thread's messages as a run reads them: each observation's location, field,
+/// value and trust class, sorted and serialised, so neither the order nor the ids of the rows
+/// that store them count, nor when they were captured. A reply added or removed and a text
+/// edited change it. The records beside the messages (authors, the viewer) are not the thread's.
+fn content_digest(thread: &Thread) -> String {
+    let mut parts: Vec<(&str, &str, &str, &str)> = thread
+        .messages
+        .iter()
+        .map(|(_, evidence)| {
+            (
+                evidence.location.as_str(),
+                evidence.field.as_str(),
+                evidence.quote.as_str(),
+                evidence.trust_class.as_str(),
+            )
+        })
+        .collect();
+    parts.sort_unstable();
+    let encoded = serde_json::to_vec(&parts).expect("strings serialise");
+    format!("{:x}", Sha256::digest(encoded))
 }
 
 /// The candidate shape the bundled template declares, as the core's mapping reads it.
@@ -417,12 +433,13 @@ impl<S: Storage> Rastro<S> {
         for thread in threads(&evidence) {
             let id = format!("{}/{}", source.name, thread.ts);
             let recorded = self.storage.snapshot(|view| view.meeting(&id, &[]))?;
-            // Left alone only when the latest run succeeded and no message is newer than what
-            // it read: a failed run never buries its thread. A thread recorded without a
-            // read-through mark sorts below any evidence, so it is read once more.
+            // Left alone only when the latest run succeeded and the messages are the ones it
+            // read: a failed run never buries its thread. A thread recorded without a digest
+            // matches none, so it is read once more.
+            let digest = content_digest(&thread);
             if recorded.is_some_and(|stored| {
                 stored.latest.state == RunState::Succeeded
-                    && stored.read_through >= newest_message_evidence(&thread)
+                    && stored.read_digest.as_ref() == Some(&digest)
             }) {
                 continue;
             }
@@ -642,7 +659,7 @@ impl<S: Storage> Rastro<S> {
             recorded: None,
             transcript: TranscriptKeep::Untouched,
             turns: history,
-            read_through: newest_message_evidence(thread),
+            read_digest: Some(content_digest(thread)),
         };
         match outcome {
             Ok(Outcome::Judged(validated, recorded)) => {
@@ -726,5 +743,46 @@ mod tests {
                 "slack:message/C1/201.000200",
             ]
         );
+    }
+
+    /// What counts as a change is what the thread's messages hold, never the rows that store
+    /// them: the same content under new rows, in another order and captured later, reads the same.
+    // spec: A changed thread is extracted again after its source syncs
+    #[test]
+    fn a_thread_reads_as_changed_only_when_its_messages_do() {
+        let start = message(1, "C1", "200.000100", "/text", "can you send the doc?");
+        let author = message(2, "C1", "200.000100", "/user", "U0ANA");
+        let reply = message(3, "C1", "201.000200", "/text", "Friday.");
+        let names = message(4, "C1", "201.000200", "/thread_ts", "200.000100");
+        let digest = |evidence: &[(i64, Evidence)]| content_digest(&threads(evidence)[0]);
+        let read = digest(&[start.clone(), author.clone(), reply.clone(), names.clone()]);
+
+        let mut again = message(9, "C1", "200.000100", "/text", "can you send the doc?");
+        again.1.captured_at = "2026-11-21T10:00:00Z".parse().unwrap();
+        again.1.source_updated_at = Some(again.1.captured_at);
+        let same = digest(&[
+            message(7, "C1", "200.000100", "/user", "U0ANA"),
+            again,
+            reply.clone(),
+            names.clone(),
+        ]);
+        assert_eq!(same, read, "the same content read as changed");
+
+        let edited = message(11, "C1", "201.000200", "/text", "Monday.");
+        assert_ne!(
+            digest(&[start.clone(), author.clone(), edited, names.clone()]),
+            read,
+            "edited"
+        );
+        // Read the other way round, the same pair is a removed reply.
+        let added = [
+            start,
+            author,
+            reply,
+            names,
+            message(12, "C1", "202.000300", "/text", "thanks"),
+            message(13, "C1", "202.000300", "/thread_ts", "200.000100"),
+        ];
+        assert_ne!(digest(&added), read, "added");
     }
 }

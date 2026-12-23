@@ -158,8 +158,8 @@ const MIGRATIONS: [(&str, &str); 31] = [
         include_str!("../migrations/202611221000_conversation_store.sql"),
     ),
     (
-        "202612231000_conversation_read_through",
-        include_str!("../migrations/202612231000_conversation_read_through.sql"),
+        "202612231000_conversation_read_digest",
+        include_str!("../migrations/202612231000_conversation_read_digest.sql"),
     ),
 ];
 

@@ -40,7 +40,7 @@ fn seed_run(storage: &mut SqliteStorage, meeting: &str, transcript: TranscriptKe
             recorded: None,
             transcript,
             turns: Vec::new(),
-            read_through: None,
+            read_digest: None,
         })
         .unwrap()
 }

@@ -469,9 +469,9 @@ pub struct StoredMeeting {
     /// Whether the results are older than the latest import run, whether that run failed or
     /// the latest run is a replay of an older record.
     pub stale: bool,
-    /// The newest message evidence a chat thread's last successful run read; `None` for a
+    /// The digest of the messages a chat thread's last successful run read; `None` for a
     /// meeting.
-    pub read_through: Option<i64>,
+    pub read_digest: Option<String>,
 }
 /// One supporting span: a turn a recorded candidate cites, with its text, or a turn beside it,
 /// kept for its speaker only (its text is empty).
@@ -557,9 +557,9 @@ pub struct RunRecord {
     /// The judgment session's turns in order, failed ones included; empty when no session ran
     /// (a replay, or a run refused before the adapter started).
     pub turns: Vec<SessionTurn>,
-    /// The id of the newest message evidence a chat thread's run read, kept when the run
-    /// succeeded; `None` for a meeting.
-    pub read_through: Option<i64>,
+    /// The digest of the messages a chat thread's run read, kept when the run succeeded;
+    /// `None` for a run that read none: a meeting's, or a replay.
+    pub read_digest: Option<String>,
 }
 
 impl StoredMeeting {
@@ -1210,7 +1210,7 @@ impl<S: Storage> Rastro<S> {
             recorded: None,
             transcript,
             turns: history,
-            read_through: None,
+            read_digest: None,
         };
         match outcome {
             Ok((validated, recorded)) => {
@@ -1360,7 +1360,7 @@ impl<S: Storage> Rastro<S> {
             recorded: None,
             transcript: TranscriptKeep::Untouched,
             turns: Vec::new(),
-            read_through: None,
+            read_digest: None,
         };
         match outcome {
             Ok((validated, recorded)) => {
