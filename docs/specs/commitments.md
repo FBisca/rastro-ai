@@ -213,3 +213,96 @@ A decision adapter SHALL be a plugin of kind agent-tool-adapter with capability 
 #### Scenario: a broken decision shape fails the run stale
 - WHEN a decision adapter's output breaks the caller's schema
 - THEN the run fails and the last good results stay
+
+### Requirement: Meetings keep their behaviour in the conversation store
+Moving meetings into the store shared by every conversation kind SHALL keep each existing meeting's hypotheses, staleness, replay and forgetting unchanged.
+
+#### Scenario: a meeting imported before the move
+- WHEN a database holding a meeting imported before the move is migrated and the list is read
+- THEN the list shows the same hypotheses, stale flag and coverage as before the migration
+
+#### Scenario: replay after the move
+- WHEN that meeting is replayed after the migration
+- THEN the replay succeeds with no adapter call
+
+### Requirement: A chat source's threads reach the adapter only after its opt-in
+Only a chat source added with `--extract-commitments` SHALL have its threads sent to the bound adapter, and its extracted threads SHALL appear in the commitments list as sources of kind `chat`.
+
+#### Scenario: a source without the opt-in
+- WHEN a chat source added without `--extract-commitments` syncs a thread the owner is in and the tick runs
+- THEN the adapter receives no request
+
+#### Scenario: a source with the opt-in
+- WHEN a chat source added with `--extract-commitments` syncs a thread the owner is in and the tick runs
+- THEN the adapter receives that thread, and the list shows a source of kind `chat` named by the channel source and the thread
+
+#### Scenario: a hidden channel hides its threads
+- WHEN a reader limited to other scopes reads the commitments list
+- THEN no `chat` source of that channel appears
+
+### Requirement: A changed thread is extracted again after its source syncs
+After an opted-in chat source syncs, the tick SHALL extract each thread whose messages changed since its last extraction, and only those, and a successful run SHALL replace that thread's hypotheses.
+
+#### Scenario: a thread gains a reply
+- WHEN an extracted thread gains a reply and the tick runs
+- THEN the thread is extracted again and its hypotheses are replaced by the new run's
+
+#### Scenario: nothing changed
+- WHEN no message of any extracted thread changed and the tick runs
+- THEN the adapter receives no request
+
+#### Scenario: a reply is edited
+- WHEN a reply's text changes after its thread was extracted and the tick runs
+- THEN the thread is extracted again
+
+### Requirement: A chat thread's turns come from its source's extractor
+The core SHALL take a chat thread's turns from its source's extractor through `conversation.turns`, one turn per message in post order with the speaker's account or label, its kind, the text with mentions resolved and the evidence it cites.
+
+#### Scenario: a multi-line message
+- WHEN a message whose text has a second line starting `Note:` is extracted
+- THEN the adapter receives one turn for that message and no speaker named `Note`
+
+#### Scenario: two authors share a name
+- WHEN two authors with the same display name write in one thread
+- THEN their turn labels differ by the authors' ids
+
+#### Scenario: a mention
+- WHEN a message mentions the token owner by id
+- THEN the turn text the adapter receives carries the owner's label in place of the mention
+
+### Requirement: The core refuses turns it cannot trace to the thread
+An opted-in source's extractor SHALL declare `conversation.turns`, and the core SHALL refuse a turn that cites evidence outside its thread.
+
+#### Scenario: a turn cites another thread
+- WHEN the extractor returns a turn citing a message outside the thread
+- THEN the adapter receives no request for that thread and coverage counts it skipped because a turn was refused
+
+#### Scenario: an extractor without turns
+- WHEN the owner adds a source with `--extract-commitments` whose extractor does not declare `conversation.turns`
+- THEN the command fails naming the extractor and the missing capability, and nothing is recorded
+
+### Requirement: Chat parties are identified by account
+A turn whose speaker account the owner's Person holds SHALL be the owner's, every other speaker SHALL be its account by id, never by name, and a candidate whose party is a turn of kind `bot` SHALL be excluded.
+
+#### Scenario: the owner promises
+- WHEN the token owner promises something in a thread
+- THEN the hypothesis names `me` as responsible
+
+#### Scenario: another author asks the owner
+- WHEN another author asks the owner for something in a thread
+- THEN the hypothesis names that author's account as responsible for the ask and `me` as recipient
+
+#### Scenario: a bot author
+- WHEN a candidate's party is an author whose account is a bot
+- THEN the candidate is excluded and counted
+
+### Requirement: A thread that cannot be extracted is skipped and counted
+A thread in which no turn's speaker or mentioned account is held by the owner's Person, or one larger than the transcript cap, SHALL be skipped without a failed run and counted in its source's coverage with the reason.
+
+#### Scenario: the owner is not in the thread
+- WHEN an opted-in source syncs a thread the owner is not in and the tick runs
+- THEN the adapter receives no request for it and coverage counts it skipped because the owner is absent
+
+#### Scenario: a thread over the cap
+- WHEN a thread's turns exceed the transcript cap
+- THEN the adapter receives no request for it and coverage counts it skipped because it is too large
